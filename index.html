@@ -1902,6 +1902,67 @@
             }
         }
 
+        function parseTxDateKey(dateStr) {
+            const s = String(dateStr || '').trim();
+            if (!s) return 0;
+
+            // 1. D MMM YYYY (e.g. "18 Dec 2026")
+            let m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})$/);
+            if (m) {
+                const mMap = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+                const mo = mMap[m[2].slice(0, 3).toLowerCase()] || 0;
+                if (mo > 0) return parseInt(m[3], 10) * 10000 + mo * 100 + parseInt(m[1], 10);
+            }
+
+            // 2. D-M-YYYY or D/M/YYYY or D-M-YY or D/M/YY (e.g. "7-09-2025", "20/11/2025", "13-11-25")
+            m = s.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{2,4})$/);
+            if (m) {
+                let yr = parseInt(m[3], 10);
+                if (yr < 100) yr += 2000;
+                const mo = parseInt(m[2], 10);
+                const dy = parseInt(m[1], 10);
+                if (mo >= 1 && mo <= 12 && dy >= 1 && dy <= 31) {
+                    return yr * 10000 + mo * 100 + dy;
+                }
+            }
+
+            // 3. YYYY-MM-DD
+            m = s.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})$/);
+            if (m) {
+                return parseInt(m[1], 10) * 10000 + parseInt(m[2], 10) * 100 + parseInt(m[3], 10);
+            }
+
+            return 0;
+        }
+
+        function flattenTransactionsDescending(monthsList) {
+            const all = [];
+            (monthsList || []).forEach(m => {
+                const mKey = monthToChronoKey(m.month);
+                let lastDateKey = mKey * 100;
+                (m.transactions || []).forEach((t, idx) => {
+                    const parsed = parseTxDateKey(t.date);
+                    const dateKey = parsed > 0 ? parsed : lastDateKey;
+                    if (parsed > 0) lastDateKey = parsed;
+                    all.push({
+                        ...t,
+                        monthName: m.month,
+                        _dateKey: dateKey,
+                        _monthKey: mKey,
+                        _rowIdx: idx
+                    });
+                });
+            });
+
+            all.sort((a, b) => {
+                if (b._dateKey !== a._dateKey) return b._dateKey - a._dateKey;
+                if (b._monthKey !== a._monthKey) return b._monthKey - a._monthKey;
+                return b._rowIdx - a._rowIdx;
+            });
+
+            return all;
+        }
+
         function monthToChronoKey(monthStr) {
             const mNames = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
             const s = (monthStr || '').toLowerCase().trim();
@@ -2081,11 +2142,12 @@
             const timeStr = dateObj.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
             document.getElementById('lastSyncTime').innerText = `അവസാനം അപ്‌ഡേറ്റ് ചെയ്തത്: ${dateStr}, ${timeStr}`;
 
-            // Populate Month Select if not done
+            // Populate Month Select in Descending order (newest month first)
             const mSelect = document.getElementById('monthSelect');
             const currentSelected = mSelect.value;
-            mSelect.innerHTML = '<option value="ALL">എല്ലാ മാസങ്ങളും (All 15 Months)</option>';
-            data.months.forEach(m => {
+            const monthsDesc = [...data.months].sort((a, b) => monthToChronoKey(b.month) - monthToChronoKey(a.month));
+            mSelect.innerHTML = `<option value="ALL">എല്ലാ മാസങ്ങളും (All ${data.months.length} Months)</option>`;
+            monthsDesc.forEach(m => {
                 const opt = document.createElement('option');
                 opt.value = m.month;
                 opt.innerText = `${m.month} (P/L: ${formatINR(m.netProfit)})`;
@@ -2101,7 +2163,7 @@
         }
 
         function renderCharts(data) {
-            const months = data.months;
+            const months = [...data.months].sort((a, b) => monthToChronoKey(a.month) - monthToChronoKey(b.month));
             const labels = months.map(m => m.month);
             const revenues = months.map(m => m.totalIncome);
             const expenses = months.map(m => m.totalExpense);
@@ -2238,11 +2300,7 @@
 
             if (selectedMonth === 'ALL') {
                 quickStats.classList.add('hidden');
-                fullData.months.forEach(m => {
-                    m.transactions.forEach(t => {
-                        filteredTransactions.push({ ...t, monthName: m.month });
-                    });
-                });
+                filteredTransactions = flattenTransactionsDescending(fullData.months);
             } else {
                 const targetMonth = fullData.months.find(m => m.month === selectedMonth);
                 if (targetMonth) {
@@ -2252,9 +2310,7 @@
                     document.getElementById('mStatProfit').innerText = formatINR(targetMonth.netProfit);
                     document.getElementById('mStatCount').innerText = targetMonth.transactionCount;
 
-                    targetMonth.transactions.forEach(t => {
-                        filteredTransactions.push({ ...t, monthName: targetMonth.month });
-                    });
+                    filteredTransactions = flattenTransactionsDescending([targetMonth]);
                 }
             }
 
@@ -2703,29 +2759,27 @@
         return rows;
     }
 
-    // Helper: Build All Transactions AOA
+    // Helper: Build All Transactions AOA (Descending Date Order)
     function buildAllTransactionsAOA(months) {
         const rows = [
             ['മാസം', 'തീയതി', 'വിവരണം (Description)', 'ചെലവ് (Expense ₹)', 'ചെലവഴിച്ചത് (Payer)', 'ചെലവ് കാറ്റഗറി', 'ഓൺലൈൻ വരുമാനം (₹)', 'കൗണ്ടർ വരുമാനം (₹)']
         ];
 
-        months.forEach(m => {
-            m.transactions.forEach(t => {
-                let payerDisplay = 'USK (ഉവൈസ്)';
-                if (t.payerCategory === 'IRS') payerDisplay = 'IRS (ഇർഷാദ്)';
-                else if (t.payerCategory === 'CASH') payerDisplay = 'CASH (ഷോപ്പ്)';
+        flattenTransactionsDescending(months).forEach(t => {
+            let payerDisplay = 'USK (ഉവൈസ്)';
+            if (t.payerCategory === 'IRS') payerDisplay = 'IRS (ഇർഷാദ്)';
+            else if (t.payerCategory === 'CASH') payerDisplay = 'CASH (ഷോപ്പ്)';
 
-                rows.push([
-                    m.month,
-                    t.date || '-',
-                    t.description || '-',
-                    t.expense > 0 ? t.expense : '',
-                    t.expense > 0 ? payerDisplay : '',
-                    t.expense > 0 ? categorizeExpense(t.description) : '',
-                    t.onlineIncome > 0 ? t.onlineIncome : '',
-                    t.counterIncome > 0 ? t.counterIncome : ''
-                ]);
-            });
+            rows.push([
+                t.monthName,
+                t.date || '-',
+                t.description || '-',
+                t.expense > 0 ? t.expense : '',
+                t.expense > 0 ? payerDisplay : '',
+                t.expense > 0 ? categorizeExpense(t.description) : '',
+                t.onlineIncome > 0 ? t.onlineIncome : '',
+                t.counterIncome > 0 ? t.counterIncome : ''
+            ]);
         });
 
         return rows;
@@ -2897,13 +2951,11 @@
 
         let list = [];
         if (selectedMonth === 'ALL') {
-            fullData.months.forEach(m => {
-                m.transactions.forEach(t => list.push({ ...t, monthName: m.month }));
-            });
+            list = flattenTransactionsDescending(fullData.months);
         } else {
             const targetMonth = fullData.months.find(m => m.month === selectedMonth);
             if (targetMonth) {
-                targetMonth.transactions.forEach(t => list.push({ ...t, monthName: targetMonth.month }));
+                list = flattenTransactionsDescending([targetMonth]);
             }
         }
 
